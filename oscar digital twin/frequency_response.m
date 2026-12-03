@@ -1,171 +1,387 @@
 
-clear;
-clc;
-close all;
+function r = frequency_response(p,selection,f)
+% OSCAR Digital Twin - Frequency-domain engine.
+% Supports independent operation and GUI operation.
 
-%% Physical parameters - Lab 2 preparation
+standalone = nargin == 0;
 
-m = 0.2;
-wn0 = 45.36;
-zeta0 = 0.145;
+%% DEFAULT PARAMETERS
 
-k0 = m*wn0^2;
-c0 = 2*m*zeta0*wn0;
+if standalone
 
-kc = 40;           % Assumed cable stiffness
+    p.m = 0.2;
+    p.k0 = p.m*45.36^2;
+    p.c = 2*p.m*0.145*45.36;
+    p.kc = 40;
 
-%% Engaged system parameters
+    p.Km = 5;
+    p.tm = 0.1;
+    p.rm = 0.01;
 
-k1 = k0 + kc;
+    p.fa = 30;
+    p.za = 0.7;
 
-wn = sqrt(k1/m);
-zeta = c0/(2*m*wn);
+    p.R = 10000;
+    p.C = 1e-6;
 
-fn = wn/(2*pi);
-
-%% Frequency range
-
-f = logspace(-1,2,2000);
-
-w = 2*pi*f;
-
-s = 1i*w;
-
-%% Actual transfer function X/Ym
-
-G = kc./(m*s.^2+c0*s+k1);
-
-%% Normalize the transfer function
-
-G0 = kc/k1;
-
-H = G/G0;
-
-%% Magnitude and phase
-
-G_mag = abs(G);
-H_mag = abs(H);
-
-phase = angle(H)*180/pi;
-
-%% Calculate system poles
-
-poles = roots([m c0 k1]);
-
-%% Actual frequency response
-
-figure;
-
-subplot(2,1,1);
-
-semilogx(f,G_mag,'b','LineWidth',1.5);
-
-xlabel('Frequency (Hz)');
-ylabel('Magnitude (mm/mm)');
-title('Engaged OSCAR - Actual FRF');
-
-grid on;
-
-subplot(2,1,2);
-
-semilogx(f,phase,'b','LineWidth',1.5);
-
-xlabel('Frequency (Hz)');
-ylabel('Phase (degrees)');
-
-grid on;
-
-%% Normalized frequency response
-
-figure;
-
-subplot(2,1,1);
-
-semilogx(f,H_mag,'b','LineWidth',1.5);
-
-hold on;
-xline(fn,'k--','Natural frequency');
-
-xlabel('Frequency (Hz)');
-ylabel('Normalized magnitude');
-title('Normalized Second-Order FRF');
-
-grid on;
-hold off;
-
-subplot(2,1,2);
-
-semilogx(f,phase,'b','LineWidth',1.5);
-
-hold on;
-
-yline(-90,'r--');
-xline(fn,'k--');
-
-xlabel('Frequency (Hz)');
-ylabel('Phase (degrees)');
-
-grid on;
-hold off;
-
-%% S-plane pole plot
-
-figure;
-
-plot(real(poles),imag(poles),'rx',...
-    'MarkerSize',12,'LineWidth',2);
-
-hold on;
-
-xline(0,'k');
-yline(0,'k');
-
-xlabel('Real axis (1/s)');
-ylabel('Imaginary axis (rad/s)');
-title('Engaged OSCAR - S-Plane Poles');
-
-xlim([-60 20]);
-ylim([-60 60]);
-
-grid on;
-hold off;
-
-%% Display results
-
-fprintf('Natural frequency: %.3f rad/s\n',wn);
-
-fprintf('Natural frequency: %.3f Hz\n',fn);
-
-fprintf('Damping ratio: %.5f\n',zeta);
-
-fprintf('DC gain: %.5f mm/mm\n',G0);
-
-fprintf('\nSystem poles:\n');
-disp(poles);
-
-%% Resonant frequency
-
-if zeta < 1/sqrt(2)
-
-    fr = fn*sqrt(1-2*zeta^2);
-
-    fprintf('Resonant frequency: %.3f Hz\n',fr);
-
-else
-
-    fprintf('No resonance peak\n');
+    selection = 'Cart normalized';
 
 end
 
-%% High-frequency magnitude slope
+if nargin < 3
 
-G10 = kc/(m*(1i*2*pi*10*fn)^2 ...
-          +c0*(1i*2*pi*10*fn)+k1);
+    f = logspace(-1,2,2000)';
 
-G100 = kc/(m*(1i*2*pi*100*fn)^2 ...
-           +c0*(1i*2*pi*100*fn)+k1);
+end
 
-slope = 20*log10(abs(G100)/abs(G10));
+%% DERIVED PARAMETERS
 
-fprintf('High-frequency slope: %.2f dB/decade\n',...
-    slope);
+f = f(:);
+
+w = 2*pi*f;
+s = 1i*w;
+
+k = p.k0+p.kc;
+
+wa = 2*pi*p.fa;
+
+tau = p.R*p.C;
+
+wn = sqrt(k/p.m);
+
+zeta = p.c/(2*p.m*wn);
+
+%% TRANSFER FUNCTIONS
+
+D = p.m*s.^2+p.c*s+k;
+
+Gcart = p.kc./D;
+
+Hcart = k./D;
+
+Hforce = 1./D;
+
+Hm = p.Km./(1+p.tm*s);
+
+Hposition = p.rm*Hm./s;
+
+Ha = wa^2./...
+    (s.^2+2*p.za*wa*s+wa^2);
+
+Hrc = 1./(1+tau*s);
+
+%% PHASE CALCULATIONS
+
+cartPhase = -atan2d(p.c*w,k-p.m*w.^2);
+
+motorPhase = -atand(p.tm*w);
+
+positionPhase = motorPhase-90;
+
+sensorPhase = -atan2d(...
+    2*p.za*wa*w,wa^2-w.^2);
+
+rcPhase = -atand(tau*w);
+
+%% SYSTEM POLES
+
+cartPoles = roots([p.m p.c k]);
+
+motorPole = -1/p.tm;
+
+sensorPoles = roots([1 2*p.za*wa wa^2]);
+
+rcPole = -1/tau;
+
+%% SELECT SUBSYSTEM
+
+units = 'dimensionless';
+
+switch selection
+
+    case 'Cart normalized'
+
+        H = Hcart;
+
+        phase = cartPhase;
+
+        poles = cartPoles;
+
+        order = 'Second order: -40 dB/dec, phase toward -180 deg.';
+
+    case 'Cart X/Ym'
+
+        H = Gcart;
+
+        phase = cartPhase;
+
+        poles = cartPoles;
+
+        units = 'mm/mm';
+
+        order = 'Second order: prescribed motor-side displacement.';
+
+    case 'Cart X/F'
+
+        H = Hforce;
+
+        phase = cartPhase;
+
+        poles = cartPoles;
+
+        units = 'm/N';
+
+        order = 'Second order: external force input.';
+
+    case 'Motor speed'
+
+        H = Hm;
+
+        phase = motorPhase;
+
+        poles = motorPole;
+
+        units = 'rad/s/V';
+
+        order = 'First order: -20 dB/dec, phase toward -90 deg.';
+
+    case 'Motor position'
+
+        H = Hposition;
+
+        phase = positionPhase;
+
+        poles = [motorPole;0];
+
+        units = 'm/V';
+
+        order = ['Two poles including an integrator; '...
+            '-40 dB/dec at high frequency.'];
+
+    case 'Integrated motor/cart'
+
+        H = Gcart.*Hposition;
+
+        phase = cartPhase+positionPhase;
+
+        poles = [cartPoles;motorPole;0];
+
+        units = 'm/V';
+
+        order = ['Four poles including an integrator; '...
+            '-80 dB/dec, phase toward -360 deg.'];
+
+    case 'Accelerometer'
+
+        H = Ha;
+
+        phase = sensorPhase;
+
+        poles = sensorPoles;
+
+        order = 'Second-order virtual accelerometer.';
+
+    case 'RC filter'
+
+        H = Hrc;
+
+        phase = rcPhase;
+
+        poles = rcPole;
+
+        order = 'First order: -20 dB/dec, phase toward -90 deg.';
+
+    case 'Sensor + RC'
+
+        H = Ha.*Hrc;
+
+        phase = sensorPhase+rcPhase;
+
+        poles = [sensorPoles;rcPole];
+
+        order = ['Third order: -60 dB/dec, '...
+            'phase toward -270 deg.'];
+
+    otherwise
+
+        error('Unknown frequency-response subsystem.');
+
+end
+
+%% CHECK TRANSFER PATH
+
+if p.kc == 0 && ...
+        any(strcmp(selection,...
+        {'Cart X/Ym','Integrated motor/cart'}))
+
+    H(:) = NaN;
+
+    phase(:) = NaN;
+
+    poles = [];
+
+    order = 'No motor-to-cart transfer path while disengaged.';
+
+end
+
+%% HANDLE UNDAMPED RESONANCE
+
+invalid = ~isfinite(H) | abs(H)>1e12;
+
+H(invalid) = NaN;
+
+phase(invalid) = NaN;
+
+%% OUTPUT STRUCTURE
+
+r.f = f;
+
+r.w = w;
+
+r.H = H;
+
+r.magnitude = abs(H);
+
+r.dB = 20*log10(max(abs(H),realmin));
+
+r.phase = phase;
+
+r.poles = poles;
+
+r.units = units;
+
+r.order = order;
+
+r.wn = wn;
+
+r.zeta = zeta;
+
+r.fn = wn/(2*pi);
+
+r.wn_est = NaN(size(f));
+
+r.zeta_est = NaN(size(f));
+
+r.valid = false(size(f));
+
+r.sensitive = false(size(f));
+
+%% IDEAL SECOND-ORDER PARAMETER IDENTIFICATION
+
+if strcmp(selection,'Cart normalized')
+
+    M = abs(H);
+
+    phi = angle(H);
+
+    a = cos(phi)./M;
+
+    b = -sin(phi)./M;
+
+    d = 1-a;
+
+    valid = d>0 & isfinite(M) & M>0 & f>0;
+
+    r.wn_est(valid) = w(valid)./sqrt(d(valid));
+
+    r.zeta_est(valid) = b(valid)./...
+        (2*sqrt(d(valid)));
+
+    r.valid = valid;
+
+    r.sensitive = valid & d<0.01;
+
+end
+
+%% STANDALONE FIGURES
+
+if standalone
+
+    figure('Name','Actual Cart FRF');
+
+    subplot(2,1,1);
+
+    semilogx(f,abs(Gcart),...
+        'LineWidth',1.5);
+
+    ylabel('Magnitude (mm/mm)');
+
+    title('Motor-Side Displacement to Cart');
+
+    grid on;
+
+    subplot(2,1,2);
+
+    semilogx(f,cartPhase,...
+        'LineWidth',1.5);
+
+    xlabel('Frequency (Hz)');
+    ylabel('Phase (degrees)');
+
+    grid on;
+
+    figure('Name','Normalized Cart FRF');
+
+    subplot(2,1,1);
+
+    semilogx(f,r.magnitude,...
+        'LineWidth',1.5);
+
+    xline(r.fn,'k--');
+
+    ylabel('Normalized magnitude');
+    title('Normalized Second-Order Cart');
+
+    grid on;
+
+    subplot(2,1,2);
+
+    semilogx(f,r.phase,...
+        'LineWidth',1.5);
+
+    xline(r.fn,'k--');
+
+    yline(-90,'r--');
+
+    xlabel('Frequency (Hz)');
+    ylabel('Phase (degrees)');
+
+    grid on;
+
+    figure('Name','Cart Poles');
+
+    plot(real(cartPoles),imag(cartPoles),...
+        'rx','MarkerSize',12,...
+        'LineWidth',2);
+
+    xline(0,'k');
+    yline(0,'k');
+
+    xlabel('Real axis (1/s)');
+    ylabel('Imaginary axis (rad/s)');
+
+    title('Cart S-Plane Poles');
+
+    grid on;
+
+    fprintf('Natural frequency: %.4f rad/s\n',wn);
+
+    fprintf('Natural frequency: %.4f Hz\n',r.fn);
+
+    fprintf('Damping ratio: %.5f\n',zeta);
+
+    fprintf('DC gain: %.5f mm/mm\n',p.kc/k);
+
+    disp(cartPoles);
+
+    if zeta>0 && zeta<1/sqrt(2)
+
+        fr = r.fn*sqrt(1-2*zeta^2);
+
+        fprintf('Resonant frequency: %.4f Hz\n',fr);
+
+    end
+
+end
+
+end
